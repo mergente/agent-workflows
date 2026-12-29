@@ -7,7 +7,7 @@ There are three patterns for agents that work inside pull requests, built on [Gi
 | Pattern | Starts when | The most it can do |
 |---|---|---|
 | [Code review](#code-review) | someone adds the `ai-review` label | approve, never merge |
-| [Docs upkeep](#docs-upkeep) | someone runs it | open a docs pull request; merge it only if you turn that on |
+| [Docs sync](#docs-sync) | someone runs it | open a docs pull request; merge it only if you turn that on |
 | [Design review](#design-review) | a ready pull request comes from a `design/` branch | comment and open one issue |
 
 The prompts are templated from workflows used on a working engineering team, with company details taken out. The scripts around them were rewritten for this repo. The scripts have tests, the workflows compile, and the browser checks run against the sample prototype. This version hasn't been run on live pull requests, so try it on a test repo first.
@@ -24,7 +24,7 @@ The prompts are templated from workflows used on a working engineering team, wit
 - **Scripts decide** whether the pull request is eligible, whether its tests passed, whether the review covers the latest commit and whether any thread is unresolved. The model can stop an approval, but can't grant one alone.
 - **It may never** merge or touch another reviewer's approval. The policy and scripts come from the default branch, so a pull request can't rewrite its own rules.
 
-## Docs upkeep
+## Docs sync
 
 | File | What it does |
 |---|---|
@@ -69,7 +69,7 @@ Nothing is set up in this repo: no tokens, keys or app credentials. This is what
 | Pattern | Copy |
 |---|---|
 | Code review | its three workflows, `.github/gate-policy.md`, `scripts/` |
-| Docs upkeep | its four workflows, `scripts/` |
+| Docs sync | its four workflows, `scripts/` |
 | Design review | its workflow, `.github/design-profile.md`, `capture/`, `scripts/`, and the dev dependencies and `prototype:` scripts in `package.json` |
 
 ### 2. Secrets
@@ -96,7 +96,7 @@ Create them all at once. Labels you already have are left alone.
 | `ai-reviewed`, `ai-review-failed` | code review | How the review ended |
 | `needs-human` | merge gate, docs check | An agent stopped for a person. A push clears it, so use `no-automerge` for a lasting hold. |
 | `no-automerge` | merge gate, docs check | Keeps automation from approving or merging |
-| `documentation`, `automation` | docs upkeep | Marks its pull requests. The scripts only touch pull requests with both. |
+| `documentation`, `automation` | docs sync | Marks its pull requests. The scripts only touch pull requests with both. |
 | `bootstrap` | docs generate | The first set of docs |
 
 ### 4. Variables
