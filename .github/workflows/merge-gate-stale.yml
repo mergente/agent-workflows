@@ -1,0 +1,33 @@
+name: Merge Gate Stale
+
+# After a push, take back Merge Gate's own approval if the code really changed.
+# A rebase that leaves the diff alone keeps it. Nobody else's approval is touched.
+#
+# pull_request_target has a write token, so this job must never check out or run
+# the pull request's code. It only runs the default branch's script.
+on:
+  pull_request_target:
+    types: [synchronize]
+
+permissions: {}
+
+concurrency:
+  group: merge-gate-stale-${{ github.event.pull_request.number }}
+
+jobs:
+  stale:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PUSHED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/gate.mjs stale "$PR"

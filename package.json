@@ -1,0 +1,20 @@
+{
+  "name": "agent-workflows",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Template: three agent patterns for pull requests, built on GitHub Agentic Workflows",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "prototype:serve": "node scripts/serve.mjs prototype 4173",
+    "prototype:capture": "playwright test -c capture/playwright.config.mjs",
+    "compile": "gh aw compile"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1"
+  }
+}
