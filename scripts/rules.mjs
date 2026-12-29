@@ -1,10 +1,12 @@
 // Every decision a script makes, as plain functions with no network calls, so each can be tested.
 
 export const BOT = 'github-actions[bot]';
-export const REVIEW_HEADING = '## Code review';
-export const DOCS_LABEL = 'docs-upkeep';
-// Keep in step with allowed-files in .github/workflows/docs-upkeep.md. A test compares the two.
-export const DOCS_ALLOWED = ['README.md', 'CLAUDE.md', 'docs/**'];
+export const REVIEW_HEADING = '## AI Code Review';
+export const DOCS_LABELS = ['documentation', 'automation'];
+// Keep in step with allowed-files in .github/workflows/docs-sync.md. A test compares the two.
+export const DOCS_ALLOWED = ['README.md', 'CLAUDE.md', '**/CLAUDE.md', 'docs/**', '.claude/rules/**', '.github/copilot-instructions.md', '.github/instructions/**'];
+// Files that steer coding agents. They need a second opt-in before they can merge.
+const AGENT_RULES = /(^|\/)CLAUDE\.md$|^\.claude\/rules\/|^\.github\/(copilot-instructions\.md$|instructions\/)/;
 
 const MARK = /<!-- merge-gate:([0-9a-f]+|empty) -->/;
 export const mark = (fingerprint) => `<!-- merge-gate:${fingerprint} -->`;
@@ -23,7 +25,7 @@ export function blockedReason(pr, { manual = false } = {}) {
   if (pr.state !== 'open') return 'it is not open';
   if (pr.draft) return 'it is a draft';
   if (pr.head.repo?.full_name !== pr.base.repo.full_name) return 'it comes from a fork';
-  if (hasLabel(pr, 'no-auto-approve')) return 'it has the no-auto-approve label';
+  if (hasLabel(pr, 'no-automerge')) return 'it has the no-automerge label';
   if (!manual && hasLabel(pr, 'needs-human')) return 'it is already waiting for a person';
   return null;
 }
@@ -42,7 +44,8 @@ export function decideApproval({ blocked, check, review, head, threads, verdicts
   const open = threads.filter((t) => t.author === BOT && !t.resolved);
   if (open.length) reasons.push(`${open.length} review thread(s) are still open.`);
   if (verdicts.length !== 1) reasons.push('The judge did not give exactly one verdict.');
-  else if (verdicts[0].verdict !== 'approve') reasons.push(`The judge asked for a person: ${verdicts[0].reason || 'no reason given'}`);
+  else if (verdicts[0].verdict !== 'approve') reasons.push(`The judge asked for a person: ${verdicts[0].summary || 'no reason given'}`);
+  if (verdicts[0]?.open_findings?.trim()) reasons.push(`Still open: ${verdicts[0].open_findings.trim()}`);
   return { approve: reasons.length === 0, reasons };
 }
 
@@ -54,27 +57,54 @@ export function staleApproval(reviews, fingerprint) {
 }
 
 export const isAllowedDoc = (path) =>
-  DOCS_ALLOWED.some((rule) => (rule.endsWith('/**') ? path.startsWith(rule.slice(0, -2)) : path === rule));
+  DOCS_ALLOWED.some((rule) => {
+    if (rule.endsWith('/**')) return path.startsWith(rule.slice(0, -2));
+    if (rule.startsWith('**/')) return path.endsWith(rule.slice(2));
+    return path === rule;
+  });
 
-export function docsBlockedReasons({ pr, files, commits }) {
+export function docsBlockedReasons({ pr, files, commits, agentRules = false }) {
   const reasons = [];
   const blocked = blockedReason(pr);
   if (blocked) reasons.push(`It can't merge automatically: ${blocked}.`);
-  if (pr.user.login !== BOT || !hasLabel(pr, DOCS_LABEL)) reasons.push('Docs Upkeep did not open it.');
+  if (pr.user.login !== BOT || !DOCS_LABELS.every((name) => hasLabel(pr, name))) reasons.push('Docs Sync did not open it.');
+  if (/\|\s*Low\s*\|/.test(pr.body ?? '')) reasons.push('Docs Sync marked a change as low confidence.');
   if (commits.some((c) => c.author?.login !== BOT)) reasons.push('Someone else has added commits.');
   if (!files.length) reasons.push('It changes no files.');
   for (const file of files) {
     if (!isAllowedDoc(file.filename)) reasons.push(`\`${file.filename}\` is outside the allowed files.`);
+    else if (AGENT_RULES.test(file.filename) && !agentRules) reasons.push(`\`${file.filename}\` steers coding agents, and DOCS_MERGE_RULES is not on.`);
     if (['removed', 'renamed'].includes(file.status)) reasons.push(`\`${file.filename}\` was ${file.status}.`);
   }
   return reasons;
+}
+
+function parseClaims(text) {
+  try {
+    const claims = JSON.parse(text);
+    return Array.isArray(claims) ? claims : [];
+  } catch {
+    return [];
+  }
+}
+
+// The newest open docs pull request that isn't already waiting for a person.
+export function findDocsPull(pulls) {
+  return pulls
+    .filter((pr) => pr.user?.login === BOT && pr.title.startsWith('[docs] ') && DOCS_LABELS.every((name) => hasLabel(pr, name)) && !hasLabel(pr, 'needs-human'))
+    .sort((a, b) => b.number - a.number)[0] ?? null;
 }
 
 // Dry run unless someone has set DOCS_MERGE to exactly "live".
 export function decideDocsMerge({ blocked, check, verdicts, mode }) {
   const reasons = [...blocked];
   if (verdicts.length !== 1) reasons.push('The claim check did not give exactly one verdict.');
-  else if (verdicts[0].verdict !== 'verified') reasons.push(`A claim could not be confirmed: ${verdicts[0].reason || 'no reason given'}`);
+  else {
+    const claims = parseClaims(verdicts[0].claims);
+    if (verdicts[0].verdict !== 'verified') reasons.push(`The claim check asked for a person: ${verdicts[0].summary || 'no reason given'}`);
+    if (!claims.length) reasons.push('The claim check recorded no claims.');
+    for (const c of claims) if (c.status !== 'verified') reasons.push(`\`${c.file}\`: ${c.claim} (${c.status}: ${c.evidence})`);
+  }
   if (check !== 'success') reasons.push(`The required check is ${check}.`);
   if (reasons.length) return { action: 'human', reasons };
   return { action: mode === 'live' ? 'merge' : 'dry-run', reasons };

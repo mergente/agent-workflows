@@ -14,7 +14,7 @@ const patchId = (text) => execFileSync('git', ['patch-id', '--stable'], { input:
 
 const world = (over = {}) => ({
   pull: { number: 5, state: 'open', draft: false, labels: [], user: { login: BOT }, head: { sha: SHA, repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } } },
-  reviews: [{ id: 1, state: 'COMMENTED', user: { login: BOT }, commit_id: SHA, body: '## Code review\nNothing to raise.' }],
+  reviews: [{ id: 1, state: 'COMMENTED', user: { login: BOT }, commit_id: SHA, body: '## AI Code Review\nNothing to raise.' }],
   threads: [], checks: [{ id: 1, name: 'test', status: 'completed', conclusion: 'success' }],
   files: [{ filename: 'docs/a.md', status: 'modified' }], commits: [{ author: { login: BOT } }], open: [], diff: diff('new'), ...over,
 });
@@ -56,7 +56,7 @@ function run(script, args, state, items = [], env = {}) {
   return { stdout, dir, writes: readFileSync(`${file}.log`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 
-const approve = [{ type: 'gate_verdict', verdict: 'approve', reason: 'Nothing open.' }];
+const approve = [{ type: 'gate_verdict', verdict: 'approve', summary: 'Nothing open.' }];
 const openThread = { isResolved: false, path: 'f.txt', line: 1, comments: { nodes: [{ author: { __typename: 'Bot', login: 'github-actions' }, body: 'This breaks.' }] } };
 
 test('gate: approves the judged commit and signs the approval', () => {
@@ -80,8 +80,10 @@ test('gate: eligibility is read from GitHub', () => {
 
 test('gate: collect hands the judge the review and the trusted policy', () => {
   const { dir } = run('gate', ['collect', '5'], world({ threads: [openThread] }));
-  const review = JSON.parse(readFileSync(path.join(dir, 'review.json'), 'utf8'));
-  assert.equal(review.threads[0].author, BOT);
+  const read = (name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'));
+  assert.equal(read('threads.json')[0].finding, 'This breaks.');
+  assert.equal(read('review-threads.json').length, 1);
+  assert.equal(read('summary.json').commit_id, SHA);
   assert.ok(readFileSync(path.join(dir, 'gate-policy.md'), 'utf8').includes('Merge Gate policy'));
 });
 
@@ -93,17 +95,39 @@ test('gate: a push that changes the code dismisses the approval, a rebase does n
   assert.match(writes[0].call, /reviews\/9\/dismissals/);
 });
 
+test('gate: a push clears needs-human so a new review can count', () => {
+  const waiting = { ...world().pull, labels: [{ name: 'needs-human' }] };
+  const { writes } = run('gate', ['stale', '5'], world({ pull: waiting }));
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].call, /DELETE repos\/o\/r\/issues\/5\/labels\/needs-human/);
+});
+
+test('labels: creates only what is missing', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agents-'));
+  const log = path.join(dir, 'log');
+  writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\nif [ "$2" = list ]; then echo ai-reviewed; else echo "$3 $*" >> "${log}"; fi\n`);
+  chmodSync(path.join(dir, 'gh'), 0o755);
+  execFileSync('bash', [new URL('../scripts/create-labels.sh', import.meta.url).pathname, 'o/r'], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  const calls = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(calls.length, 7);
+  assert.ok(calls.every((call) => call.includes('--repo o/r')));
+  assert.ok(calls.some((call) => call.startsWith('ai-review ')));
+  assert.ok(!calls.some((call) => call.startsWith('ai-reviewed ')));
+});
+
 test('gate: rejects anything that is not a number', () => {
   assert.throws(() => run('gate', ['eligible', '5/../6'], world()));
 });
 
-test('docs: finds the pull request a run opened, and not a run with a longer number', () => {
-  const open = [{ number: 8, body: 'https://github.com/o/r/actions/runs/1234' }, { number: 5, body: 'https://github.com/o/r/actions/runs/123' }];
-  assert.match(run('docs', ['find', '123'], world({ open })).stdout, /^pr=5$/m);
-});
+const labeled = { ...world().pull, title: '[docs] Sync', labels: [{ name: 'documentation' }, { name: 'automation' }] };
+const verified = [{ type: 'claims_verdict', verdict: 'verified', summary: 'All supported.', claims: JSON.stringify([{ file: 'docs/a.md', claim: 'x', status: 'verified', evidence: 'a.js:1' }]), head: SHA }];
 
-const labeled = { ...world().pull, labels: [{ name: 'docs-upkeep' }] };
-const verified = [{ type: 'claims_verdict', verdict: 'verified', reason: 'All supported.', head: SHA }];
+test('docs: finds the open docs pull request and saves it for the claim check', () => {
+  assert.match(run('docs', ['find'], world({ open: [labeled] })).stdout, /^pr=5$/m);
+  const { dir } = run('docs', ['diff', '5'], world({ pull: labeled }));
+  assert.equal(readFileSync(path.join(dir, 'head.txt'), 'utf8'), SHA);
+  assert.equal(readFileSync(path.join(dir, 'pr.diff'), 'utf8'), diff('new'));
+});
 
 test('docs: a dry run comments, live merges the checked commit', () => {
   const dry = run('docs', ['decide', '5'], world({ pull: labeled }), verified).writes;

@@ -1,6 +1,7 @@
 name: Merge Gate Stale
 
-# After a push, take back Merge Gate's own approval if the code really changed.
+# Template: after a push, clear needs-human so the pull request can be reviewed again,
+# and take back Merge Gate's own approval if the code really changed.
 # A rebase that leaves the diff alone keeps it. Nobody else's approval is touched.
 #
 # pull_request_target has a write token, so this job must never check out or run

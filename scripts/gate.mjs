@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { askForHuman, get, gh, list, output, prNumber, repo, send, sleep } from './github.mjs';
-import { blockedReason, checkState, decideApproval, latestReview, mark, staleApproval, verdictsFrom } from './rules.mjs';
+import { BOT, blockedReason, checkState, decideApproval, latestReview, mark, staleApproval, verdictsFrom } from './rules.mjs';
 
 const [command, rawPr] = process.argv.slice(2);
 const pr = prNumber(rawPr);
@@ -18,12 +18,12 @@ const checks = (sha) => checkState(list(`${base}/commits/${sha}/check-runs?per_p
 function threads() {
   const [owner, name] = repo().split('/');
   const query = `query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){
-    reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved path line comments(first:20){nodes{author{__typename login} body}}}}}}}`;
+    reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine comments(first:20){nodes{author{__typename login} body}}}}}}}`;
   const pages = JSON.parse(gh(['api', 'graphql', '--paginate', '--slurp', '-f', `query=${query}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `pr=${pr}`]));
   // GraphQL drops the "[bot]" suffix that the REST API uses.
   const login = (a) => (a ? (a.__typename === 'Bot' ? `${a.login}[bot]` : a.login) : null);
   return pages.flatMap((p) => p.data.repository.pullRequest.reviewThreads.nodes).map((t) => ({
-    resolved: t.isResolved, path: t.path, line: t.line, author: login(t.comments.nodes[0]?.author),
+    resolved: t.isResolved, outdated: t.isOutdated, path: t.path, line: t.line ?? t.originalLine, author: login(t.comments.nodes[0]?.author),
     comments: t.comments.nodes.map((c) => ({ author: login(c.author), body: c.body })),
   }));
 }
@@ -49,7 +49,15 @@ if (command === 'eligible') {
   output({ ok: !blocked && check === 'success', reason: blocked ?? `the required check is ${check}` });
 } else if (command === 'collect') {
   mkdirSync(DATA, { recursive: true });
-  writeFileSync(`${DATA}/review.json`, JSON.stringify({ summary: latestReview(reviews())?.body ?? null, threads: threads() }, null, 2));
+  const save = (name, value) => writeFileSync(`${DATA}/${name}`, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+  const all = threads();
+  // For the reviewer: every earlier thread, whoever started it.
+  save('pr-description.md', pull().body ?? '');
+  save('review-threads.json', all.map(({ author, ...t }) => t));
+  // For the judge: only what the reviewer said, and the replies to it.
+  const latest = latestReview(reviews());
+  save('summary.json', latest ? { submitted_at: latest.submitted_at, commit_id: latest.commit_id, body: latest.body } : {});
+  save('threads.json', all.filter((t) => t.author === BOT).map((t) => ({ isResolved: t.resolved, isOutdated: t.outdated, path: t.path, line: t.line, finding: t.comments[0].body, replies: t.comments.slice(1) })));
   // Copied from beside this script, so the judge always reads the trusted policy.
   copyFileSync(new URL('../.github/gate-policy.md', import.meta.url), `${DATA}/gate-policy.md`);
 } else if (command === 'decide') {
@@ -77,6 +85,8 @@ if (command === 'eligible') {
     shown = pull().head.sha;
   }
   if (pushed && shown !== pushed) console.log('A newer push has replaced this one, or GitHub is still catching up. Checking what it shows now.');
+  // New code deserves a fresh look, so the next review can start the gate again.
+  if (pull().labels.some((label) => label.name === 'needs-human')) send('DELETE', `${base}/issues/${pr}/labels/needs-human`, {});
   const id = staleApproval(reviews(), fingerprint());
   if (id) {
     send('PUT', `${base}/pulls/${pr}/reviews/${id}/dismissals`, { message: 'The code changed after Merge Gate approved it.', event: 'DISMISS' });
